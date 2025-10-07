@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 #include "diffdrive_arduino/diffbot_system.hpp"
 
 #include <chrono>
@@ -27,9 +26,11 @@
 #include "hardware_interface/lexical_casts.hpp"
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_lifecycle/state.hpp"
 
 namespace diffdrive_arduino
 {
+
 hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
   const hardware_interface::HardwareComponentInterfaceParams & params)
 {
@@ -42,12 +43,12 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
 
   cfg_.left_wheel_name = info_.hardware_parameters["left_wheel_name"];
   cfg_.right_wheel_name = info_.hardware_parameters["right_wheel_name"];
-  cfg_.loop_rate = std::stod(info_.hardware_parameters["loop_rate"]);
+  cfg_.loop_rate = std::stof(info_.hardware_parameters["loop_rate"]);
   cfg_.device = info_.hardware_parameters["device"];
   cfg_.baud_rate = std::stoi(info_.hardware_parameters["baud_rate"]);
   cfg_.timeout_ms = std::stoi(info_.hardware_parameters["timeout_ms"]);
   cfg_.enc_counts_per_rev = std::stoi(info_.hardware_parameters["enc_counts_per_rev"]);
-  
+
   wheel_l_.setup(cfg_.left_wheel_name, cfg_.enc_counts_per_rev);
   wheel_r_.setup(cfg_.right_wheel_name, cfg_.enc_counts_per_rev);
 
@@ -65,7 +66,7 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
     if (joint.command_interfaces[0].name != hardware_interface::HW_IF_VELOCITY)
     {
       RCLCPP_FATAL(
-        get_logger(), "Joint '%s' have %s command interfaces found. '%s' expected.",
+        get_logger(), "Joint '%s' has '%s' command interface. '%s' expected.",
         joint.name.c_str(), joint.command_interfaces[0].name.c_str(),
         hardware_interface::HW_IF_VELOCITY);
       return hardware_interface::CallbackReturn::ERROR;
@@ -74,15 +75,15 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
     if (joint.state_interfaces.size() != 2)
     {
       RCLCPP_FATAL(
-        get_logger(), "Joint '%s' has %zu state interface. 2 expected.", joint.name.c_str(),
-        joint.state_interfaces.size());
+        get_logger(), "Joint '%s' has %zu state interfaces. 2 expected.",
+        joint.name.c_str(), joint.state_interfaces.size());
       return hardware_interface::CallbackReturn::ERROR;
     }
 
     if (joint.state_interfaces[0].name != hardware_interface::HW_IF_POSITION)
     {
       RCLCPP_FATAL(
-        get_logger(), "Joint '%s' have '%s' as first state interface. '%s' expected.",
+        get_logger(), "Joint '%s' has '%s' as first state interface. '%s' expected.",
         joint.name.c_str(), joint.state_interfaces[0].name.c_str(),
         hardware_interface::HW_IF_POSITION);
       return hardware_interface::CallbackReturn::ERROR;
@@ -91,7 +92,7 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
     if (joint.state_interfaces[1].name != hardware_interface::HW_IF_VELOCITY)
     {
       RCLCPP_FATAL(
-        get_logger(), "Joint '%s' have '%s' as second state interface. '%s' expected.",
+        get_logger(), "Joint '%s' has '%s' as second state interface. '%s' expected.",
         joint.name.c_str(), joint.state_interfaces[1].name.c_str(),
         hardware_interface::HW_IF_VELOCITY);
       return hardware_interface::CallbackReturn::ERROR;
@@ -104,7 +105,6 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_init(
 hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_configure(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
-  
   RCLCPP_INFO(get_logger(), "Configuring ...please wait...");
 
   // reset values always when configuring hardware
@@ -116,16 +116,28 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_configure(
   {
     set_command(name, 0.0);
   }
+  comms_.connect(cfg_.device, cfg_.baud_rate, cfg_.timeout_ms);
 
   RCLCPP_INFO(get_logger(), "Successfully configured!");
 
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
+
+hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_cleanup(
+  const rclcpp_lifecycle::State & /*previous_state*/)
+{
+  RCLCPP_INFO(get_logger(), "Cleaningup ...please wait...");
+  comms_.disconnect();
+  RCLCPP_INFO(get_logger(), "Successfully deactivated!");
+
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+
 hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
-  
   RCLCPP_INFO(get_logger(), "Activating ...please wait...");
 
   // command and state should be equal when starting
@@ -134,7 +146,8 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_activate(
     set_command(name, get_state(name));
   }
 
-  comms_.connect(cfg_.device, cfg_.baud_rate, cfg_.timeout_ms);
+  comms_.set_pid_values(30, 20, 0, 100);
+ 
 
   RCLCPP_INFO(get_logger(), "Successfully activated!");
 
@@ -144,9 +157,8 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_activate(
 hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_deactivate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
-  
   RCLCPP_INFO(get_logger(), "Deactivating ...please wait...");
-  comms_.disconnect(); 
+  
   RCLCPP_INFO(get_logger(), "Successfully deactivated!");
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -155,29 +167,31 @@ hardware_interface::CallbackReturn DiffDriveAuduinoHardware::on_deactivate(
 hardware_interface::return_type DiffDriveAuduinoHardware::read(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
 {
-  comms_.read_encoder_values(wheel_l_.enc, wheel_r_.enc); 
-  
+  comms_.read_encoder_values(wheel_l_.enc, wheel_r_.enc);
+
   double delta_seconds = period.seconds();
 
   double pos_prev = wheel_l_.pos;
   wheel_l_.pos = wheel_l_.calc_enc_angle();
-  wheel_l_.vel = (wheel_l_.pos - pos_prev) / delta_seconds; 
+  wheel_l_.vel = (wheel_l_.pos - pos_prev) / delta_seconds;
 
   pos_prev = wheel_r_.pos;
   wheel_r_.pos = wheel_r_.calc_enc_angle();
-  wheel_r_.vel = (wheel_r_.pos - pos_prev) / delta_seconds; 
+  wheel_r_.vel = (wheel_r_.pos - pos_prev) / delta_seconds;
 
-  
-  
   return hardware_interface::return_type::OK;
 }
 
-hardware_interface::return_type diffdrive_arduino ::DiffDriveAuduinoHardware::write(
+hardware_interface::return_type DiffDriveAuduinoHardware::write(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
-  int motor_l_counts_per_loop = wheel_l_.cmd / wheel_l_.rads_per_count / cfg_.loop_rate;
-  int motor_r_counts_per_loop = wheel_r_.cmd / wheel_r_.rads_per_count / cfg_.loop_rate;
+  int motor_l_counts_per_loop = static_cast<int>(
+    std::round(wheel_l_.cmd / wheel_l_.rads_per_count / cfg_.loop_rate));
+  int motor_r_counts_per_loop = static_cast<int>(
+    std::round(wheel_r_.cmd / wheel_r_.rads_per_count / cfg_.loop_rate));
+
   comms_.set_motor_values(motor_l_counts_per_loop, motor_r_counts_per_loop);
+
   return hardware_interface::return_type::OK;
 }
 
@@ -185,4 +199,5 @@ hardware_interface::return_type diffdrive_arduino ::DiffDriveAuduinoHardware::wr
 
 #include "pluginlib/class_list_macros.hpp"
 PLUGINLIB_EXPORT_CLASS(
-  diffdrive_arduino::DiffDriveAuduinoHardware, hardware_interface::SystemInterface);
+  diffdrive_arduino::DiffDriveAuduinoHardware, hardware_interface::SystemInterface)
+
